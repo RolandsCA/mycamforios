@@ -1,0 +1,64 @@
+name: Build IPA
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main, master]
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: macos-14
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Show toolchain
+        run: xcodebuild -version
+
+      - name: Build
+        run: |
+          set -euo pipefail
+          xcodebuild \
+            -project EmulateCam.xcodeproj \
+            -scheme EmulateCam \
+            -configuration Release \
+            -sdk iphoneos \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            build
+
+      - name: Package IPA
+        run: |
+          set -euo pipefail
+          APP="build/Build/Products/Release-iphoneos/EmulateCam.app"
+          test -d "$APP"
+          rm -rf Payload && mkdir Payload
+          cp -R "$APP" Payload/
+          rm -rf Payload/EmulateCam.app/_CodeSignature
+          rm -f Payload/EmulateCam.app/embedded.mobileprovision
+          zip -qry EmulateCam.ipa Payload
+          unzip -l EmulateCam.ipa | grep -q "Payload/EmulateCam.app/Info.plist"
+          ls -lh EmulateCam.ipa
+
+      - name: Upload IPA
+        uses: actions/upload-artifact@v4
+        with:
+          name: EmulateCam-ipa
+          path: EmulateCam.ipa
+          if-no-files-found: error
+
+      # Also publish it as a release asset so the .ipa can be downloaded
+      # straight from the releases page, no login needed.
+      - name: Publish release
+        continue-on-error: true
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: build-${{ github.run_number }}
+          name: EmulateCam build ${{ github.run_number }}
+          prerelease: true
+          files: EmulateCam.ipa

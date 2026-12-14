@@ -1,0 +1,2 @@
+# Keep the exact bytes: Xcode projects and shell scripts break if git rewrites line endings.
+* -text
