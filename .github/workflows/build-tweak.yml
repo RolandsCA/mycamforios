@@ -10,7 +10,8 @@ on:
 
 jobs:
   build:
-    runs-on: macos-14
+    # macos-14 is retired; macos-15 is the one that still resolves.
+    runs-on: macos-15
 
     steps:
       - uses: actions/checkout@v4
