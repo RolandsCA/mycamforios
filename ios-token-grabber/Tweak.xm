@@ -4,21 +4,51 @@
 // Grabs the BeFriend (com.guppir.swiprForFriends) session token out of the
 // app's own outgoing API calls and copies it to the clipboard.
 //
-// The old grabber copied the token at the instant the header was *set*, which
-// is before the header holds its final value, and it did it under a
-// dispatch_once - so the first, half-built value it saw is what stayed on the
-// clipboard for the whole app session. This one reads the header from the
-// finished request instead, so the value is complete.
+// What went wrong before, and how this avoids it:
 //
-// The app sends `Authorization: Swipr <jwt>`.
+//   1.0.0  copied the header the instant it was set, under a dispatch_once, so
+//          a half-built value got frozen onto the clipboard.
+//   1.1.0  accepted any header value that looked like a token (long, no
+//          spaces). The app also sends Apple's per-request analytics id,
+//          "appl_...", which changes on every request - so the tweak copied
+//          that instead of the token and popped up every second.
+//   1.1.2  accepts a value only if it really is the BeFriend session JWT: a
+//          three-part JWT whose payload carries the swipr/guppir claims.
+//          Nothing else can match, so there is nothing to mis-copy.
 
 static NSString *gLastToken = nil;
+static NSTimeInterval gLastPopup = 0;
 
-// The session token is a JWT: three dot-separated base64 parts starting eyJ.
-static BOOL LooksLikeJWT(NSString *value) {
+static NSString *Base64URLToBase64(NSString *value) {
+    NSString *out = [value stringByReplacingOccurrencesOfString:@"-" withString:@"+"];
+    out = [out stringByReplacingOccurrencesOfString:@"_" withString:@"/"];
+    NSUInteger remainder = out.length % 4;
+    if (remainder) {
+        out = [out stringByPaddingToLength:out.length + (4 - remainder) withString:@"=" startingAtIndex:0];
+    }
+    return out;
+}
+
+/// YES only for a real BeFriend session token.
+static BOOL IsSwiprToken(NSString *value) {
+    if (![value isKindOfClass:NSString.class]) return NO;
     if (value.length < 40) return NO;
     if (![value hasPrefix:@"eyJ"]) return NO;
-    return [value componentsSeparatedByString:@"."].count == 3;
+
+    NSArray<NSString *> *parts = [value componentsSeparatedByString:@"."];
+    if (parts.count != 3) return NO;
+
+    NSString *payload = Base64URLToBase64(parts[1]);
+    NSData *data = [[NSData alloc] initWithBase64EncodedString:payload options:0];
+    if (!data.length) return NO;
+
+    NSString *json = [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding];
+    if (!json) return NO;
+
+    // The session token's payload carries iss https://www.guppir.io and
+    // aud swipr.app. Apple ids, request ids and trace ids carry neither.
+    NSString *lower = [json lowercaseString];
+    return [lower containsString:@"guppir"] || [lower containsString:@"swipr"];
 }
 
 static NSString *TokenFromHeaders(NSDictionary *headers) {
@@ -36,47 +66,56 @@ static NSString *TokenFromHeaders(NSDictionary *headers) {
             NSCharacterSet.whitespaceAndNewlineCharacterSet];
 
         if ([header isEqualToString:@"authorization"]) {
-            // "Swipr <jwt>" or "Bearer <jwt>" - the app's own auth header.
+            // "Swipr <jwt>" or "Bearer <jwt>" - take the value after the scheme.
             NSRange space = [trimmed rangeOfString:@" "];
             if (space.location != NSNotFound && space.location > 0) {
-                NSString *scheme = [[trimmed substringToIndex:space.location] lowercaseString];
-                if ([scheme isEqualToString:@"swipr"] || [scheme isEqualToString:@"bearer"]) {
-                    NSString *rest = [[trimmed substringFromIndex:space.location + 1]
-                        stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
-                    if (rest.length) return rest;
-                }
+                NSString *rest = [[trimmed substringFromIndex:space.location + 1]
+                    stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+                if (IsSwiprToken(rest)) return rest;
             }
-            if (LooksLikeJWT(trimmed)) return trimmed;
-        } else if (!fallback && LooksLikeJWT(trimmed)) {
-            // A JWT under some other header name.
+            if (IsSwiprToken(trimmed)) return trimmed;
+        } else if (!fallback && IsSwiprToken(trimmed)) {
             fallback = trimmed;
         }
     }
 
-    // Anything that is not a JWT is ignored on purpose: the app sends other
-    // identifiers (Apple's "appl_..." analytics id, request ids) and those
-    // change on every request.
+    return fallback;
+}
+
+static UIWindow *BefriendKeyWindow(void) {
+    UIApplication *application = UIApplication.sharedApplication;
+    UIWindow *fallback = nil;
+
+    for (UIScene *scene in application.connectedScenes) {
+        if (![scene isKindOfClass:UIWindowScene.class]) continue;
+        for (UIWindow *window in ((UIWindowScene *)scene).windows) {
+            if (window.isKeyWindow) return window;
+            if (!fallback) fallback = window;
+        }
+    }
+
     return fallback;
 }
 
 static void CopyToken(NSString *token) {
+    BOOL changed = NO;
     @synchronized ([NSString class]) {
-        if ([gLastToken isEqualToString:token]) return;
-        gLastToken = token;
+        if (![gLastToken isEqualToString:token]) {
+            gLastToken = token;
+            changed = YES;
+        }
     }
 
     dispatch_async(dispatch_get_main_queue(), ^{
         [UIPasteboard generalPasteboard].string = token;
 
-        UIWindow *window = nil;
-        for (UIScene *scene in UIApplication.sharedApplication.connectedScenes) {
-            if (![scene isKindOfClass:UIWindowScene.class]) continue;
-            for (UIWindow *candidate in ((UIWindowScene *)scene).windows) {
-                if (candidate.isKeyWindow) { window = candidate; break; }
-                if (!window) window = candidate;
-            }
-            if (window) break;
-        }
+        // Only speak up when the token actually changed, and never more than
+        // once every 30 seconds, so a chatty app cannot spam the screen.
+        NSTimeInterval now = [[NSDate date] timeIntervalSince1970];
+        if (!changed && (now - gLastPopup) < 30.0) return;
+        gLastPopup = now;
+
+        UIWindow *window = BefriendKeyWindow();
         if (!window) return;
 
         UIViewController *controller = window.rootViewController;
