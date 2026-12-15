@@ -1,0 +1,50 @@
+name: Build BeFriend token grabber
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main, master]
+    paths:
+      - 'ios-token-grabber/**'
+      - '.github/workflows/build-tweak.yml'
+
+jobs:
+  build:
+    runs-on: macos-14
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Theos
+        run: |
+          brew install ldid dpkg
+          export THEOS="$HOME/theos"
+          git clone --depth 1 https://github.com/theos/theos.git "$THEOS"
+          cd "$THEOS"
+          bash bin/install-theos "$THEOS"
+
+      - name: Build the tweak
+        working-directory: ios-token-grabber
+        run: |
+          export THEOS="$HOME/theos"
+          export PATH="$THEOS/bin:$PATH"
+          make package FINALPACKAGE=1
+          ls -l packages/
+
+      - name: Upload the deb
+        uses: actions/upload-artifact@v4
+        with:
+          name: BefriendTokenGrab-deb
+          path: ios-token-grabber/packages/*.deb
+          if-no-files-found: error
+
+      # Also publish it as a release asset so the .deb can be downloaded
+      # straight from the releases page, no login needed.
+      - name: Publish release
+        continue-on-error: true
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: tweak-${{ github.run_number }}
+          name: BefriendTokenGrab build ${{ github.run_number }}
+          prerelease: true
+          files: ios-token-grabber/packages/*.deb

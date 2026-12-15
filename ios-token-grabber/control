@@ -1,0 +1,9 @@
+Package: com.befriend.tokengrabber
+Name: BefriendTokenGrab
+Description: Copies the BeFriend session token from the app's outgoing API calls to the clipboard, with a popup when it does.
+Maintainer: Rolands
+Author: Rolands
+Section: Tweaks
+Depends: mobilesubstrate
+Architecture: iphoneos-arm64
+Version: 1.1.0
