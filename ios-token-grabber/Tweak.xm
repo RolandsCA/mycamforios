@@ -97,6 +97,41 @@ static UIWindow *BefriendKeyWindow(void) {
     return fallback;
 }
 
+static void ShowToast(NSString *message) {
+    UIWindow *window = BefriendKeyWindow();
+    if (!window) return;
+
+    // A plain label in the window, not a presented view controller: presenting
+    // an alert from inside a network hook can crash the app when the app is
+    // mid-transition or already showing something.
+    UILabel *label = [[UILabel alloc] init];
+    label.text = message;
+    label.font = [UIFont systemFontOfSize:15 weight:UIFontWeightSemibold];
+    label.textColor = UIColor.whiteColor;
+    label.backgroundColor = [UIColor.blackColor colorWithAlphaComponent:0.85];
+    label.textAlignment = NSTextAlignmentCenter;
+    label.numberOfLines = 0;
+    label.layer.cornerRadius = 10;
+    label.layer.masksToBounds = YES;
+    label.alpha = 0;
+
+    CGSize fitted = [label sizeThatFits:CGSizeMake(260, 200)];
+    label.bounds = CGRectMake(0, 0, fitted.width + 32, fitted.height + 20);
+    label.center = CGPointMake(CGRectGetMidX(window.bounds),
+                               CGRectGetMaxY(window.bounds) - 150);
+    [window addSubview:label];
+
+    [UIView animateWithDuration:0.25 animations:^{
+        label.alpha = 1;
+    } completion:^(BOOL finished) {
+        [UIView animateWithDuration:0.3 delay:2.5 options:0 animations:^{
+            label.alpha = 0;
+        } completion:^(BOOL done) {
+            [label removeFromSuperview];
+        }];
+    }];
+}
+
 static void CopyToken(NSString *token) {
     BOOL changed = NO;
     @synchronized ([NSString class]) {
@@ -115,21 +150,7 @@ static void CopyToken(NSString *token) {
         if (!changed && (now - gLastPopup) < 30.0) return;
         gLastPopup = now;
 
-        UIWindow *window = BefriendKeyWindow();
-        if (!window) return;
-
-        UIViewController *controller = window.rootViewController;
-        while (controller.presentedViewController) {
-            controller = controller.presentedViewController;
-        }
-        if (!controller) return;
-
-        UIAlertController *alert = [UIAlertController
-            alertControllerWithTitle:@"Befriend Bot"
-            message:@"Token copied to clipboard"
-            preferredStyle:UIAlertControllerStyleAlert];
-        [alert addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleDefault handler:nil]];
-        [controller presentViewController:alert animated:YES completion:nil];
+        ShowToast([NSString stringWithFormat:@"Token copied to clipboard (%lu chars)", (unsigned long)token.length]);
     });
 }
 
