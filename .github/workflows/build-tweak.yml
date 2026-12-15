@@ -17,12 +17,17 @@ jobs:
       - uses: actions/checkout@v4
 
       - name: Install Theos
+        env:
+          # Theos' install-sdk calls api.github.com. Unauthenticated, the
+          # shared runner IP gets rate limited and the install dies with exit
+          # code 8, so hand it the workflow token.
+          GITHUB_TOKEN: ${{ github.token }}
         run: |
-          brew install ldid dpkg
+          brew install ldid xz dpkg
           export THEOS="$HOME/theos"
-          git clone --depth 1 https://github.com/theos/theos.git "$THEOS"
-          cd "$THEOS"
-          bash bin/install-theos "$THEOS"
+          git clone --depth 1 --recursive https://github.com/theos/theos.git "$THEOS"
+          bash "$THEOS/bin/install-theos" "$THEOS"
+          echo "THEOS=$THEOS" >> "$GITHUB_ENV"
 
       - name: Build the tweak
         working-directory: ios-token-grabber
