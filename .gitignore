@@ -5,3 +5,7 @@ Payload/
 .DS_Store
 xcuserdata/
 *.xcworkspace/xcuserdata/
+
+.zword/
+deb_out/
+
