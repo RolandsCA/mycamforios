@@ -14,12 +14,11 @@
 
 static NSString *gLastToken = nil;
 
-static BOOL LooksLikeToken(NSString *value) {
-    if (value.length < 20) return NO;
-    if ([value rangeOfCharacterFromSet:NSCharacterSet.whitespaceAndNewlineCharacterSet].location != NSNotFound) {
-        return NO;
-    }
-    return YES;
+// The session token is a JWT: three dot-separated base64 parts starting eyJ.
+static BOOL LooksLikeJWT(NSString *value) {
+    if (value.length < 40) return NO;
+    if (![value hasPrefix:@"eyJ"]) return NO;
+    return [value componentsSeparatedByString:@"."].count == 3;
 }
 
 static NSString *TokenFromHeaders(NSDictionary *headers) {
@@ -37,24 +36,26 @@ static NSString *TokenFromHeaders(NSDictionary *headers) {
             NSCharacterSet.whitespaceAndNewlineCharacterSet];
 
         if ([header isEqualToString:@"authorization"]) {
-            // "Swipr <jwt>" or "Bearer <jwt>" - take everything after the scheme.
+            // "Swipr <jwt>" or "Bearer <jwt>" - the app's own auth header.
             NSRange space = [trimmed rangeOfString:@" "];
             if (space.location != NSNotFound && space.location > 0) {
                 NSString *scheme = [[trimmed substringToIndex:space.location] lowercaseString];
-                NSString *rest = [[trimmed substringFromIndex:space.location + 1]
-                    stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
-                if (([scheme isEqualToString:@"swipr"] || [scheme isEqualToString:@"bearer"])
-                    && LooksLikeToken(rest)) {
-                    return rest;
+                if ([scheme isEqualToString:@"swipr"] || [scheme isEqualToString:@"bearer"]) {
+                    NSString *rest = [[trimmed substringFromIndex:space.location + 1]
+                        stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+                    if (rest.length) return rest;
                 }
             }
-            if (LooksLikeToken(trimmed)) return trimmed;
-        } else if (!fallback && LooksLikeToken(trimmed) && [trimmed hasPrefix:@"eyJ"]) {
-            // Some builds put the JWT in a different header.
+            if (LooksLikeJWT(trimmed)) return trimmed;
+        } else if (!fallback && LooksLikeJWT(trimmed)) {
+            // A JWT under some other header name.
             fallback = trimmed;
         }
     }
 
+    // Anything that is not a JWT is ignored on purpose: the app sends other
+    // identifiers (Apple's "appl_..." analytics id, request ids) and those
+    // change on every request.
     return fallback;
 }
 
