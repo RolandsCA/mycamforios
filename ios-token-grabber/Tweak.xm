@@ -72,10 +72,10 @@ static void CopyToken(NSString *token) {
             if (![scene isKindOfClass:UIWindowScene.class]) continue;
             for (UIWindow *candidate in ((UIWindowScene *)scene).windows) {
                 if (candidate.isKeyWindow) { window = candidate; break; }
+                if (!window) window = candidate;
             }
             if (window) break;
         }
-        if (!window) window = UIApplication.sharedApplication.windows.firstObject;
         if (!window) return;
 
         UIViewController *controller = window.rootViewController;
