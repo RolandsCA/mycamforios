@@ -1,0 +1,9 @@
+Package: com.hoop.tokengrabber
+Name: Hoop Token Grab
+Version: 1.0.0
+Architecture: iphoneos-arm64
+Description: Copies the Hoop (com.dazz.hoop) session token to the clipboard from its Authorization header.
+Maintainer: local
+Author: local
+Section: Tweaks
+Depends: mobilesubstrate
