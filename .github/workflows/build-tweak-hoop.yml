@@ -1,0 +1,53 @@
+name: Build Hoop token grabber
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: macos-15
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Theos
+        env:
+          # Theos' install-sdk calls api.github.com. Unauthenticated, the
+          # shared runner IP gets rate limited and the install dies with exit
+          # code 8, so hand it the workflow token.
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          brew install ldid xz dpkg
+          export THEOS="$HOME/theos"
+          git clone --depth 1 --recursive https://github.com/theos/theos.git "$THEOS"
+          bash "$THEOS/bin/install-theos" "$THEOS"
+          echo "THEOS=$THEOS" >> "$GITHUB_ENV"
+
+      - name: Build the tweak
+        working-directory: ios-token-grabber-hoop
+        run: |
+          export THEOS="$HOME/theos"
+          export PATH="$THEOS/bin:$PATH"
+          make package FINALPACKAGE=1
+          ls -l packages/
+
+      - name: Upload the deb
+        uses: actions/upload-artifact@v4
+        with:
+          name: HoopTokenGrab-deb
+          path: ios-token-grabber-hoop/packages/*.deb
+          if-no-files-found: error
+
+      # Also publish it as a release asset so the .deb can be downloaded
+      # straight from the releases page, no login needed.
+      - name: Publish release
+        continue-on-error: true
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: hoop-tweak-${{ github.run_number }}
+          name: HoopTokenGrab build ${{ github.run_number }}
+          prerelease: true
+          files: ios-token-grabber-hoop/packages/*.deb
