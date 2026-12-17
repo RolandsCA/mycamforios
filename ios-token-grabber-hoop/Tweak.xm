@@ -319,15 +319,17 @@ static void ScanKeychainForRefreshToken(void) {
         CFTypeRef result = NULL;
         OSStatus status = SecItemCopyMatching((__bridge CFDictionaryRef)query, &result);
         if (status != errSecSuccess || !result) return;
-        id items = (__bridge_transfer id)result;
+        id items = (__bridge id)result;
         if ([items isKindOfClass:NSDictionary.class]) items = @[items];
-        if (![items isKindOfClass:NSArray.class]) return;
-        for (NSDictionary *item in (NSArray *)items) {
-            if (![item isKindOfClass:NSDictionary.class]) continue;
-            id data = item[(__bridge id)kSecValueData];
-            if ([data isKindOfClass:NSData.class]) ScanDataForTokens((NSData *)data);
-            if (gLastRefreshToken.length) break;
+        if ([items isKindOfClass:NSArray.class]) {
+            for (NSDictionary *item in (NSArray *)items) {
+                if (![item isKindOfClass:NSDictionary.class]) continue;
+                id data = item[(__bridge id)kSecValueData];
+                if ([data isKindOfClass:NSData.class]) ScanDataForTokens((NSData *)data);
+                if (gLastRefreshToken.length) break;
+            }
         }
+        CFRelease(result);
     } @catch (NSException *e) {
         // keychain not accessible, JSON/defaults hooks still work
     }
