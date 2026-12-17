@@ -1,19 +1,20 @@
 #import <Foundation/Foundation.h>
 #import <UIKit/UIKit.h>
-#import <Security/Security.h>
 
-// Hoop (com.dazz.hoop) iOS token grabber - minimal, crash-safe version.
+// Hoop (com.dazz.hoop) iOS token grabber.
 //
-// Waits 40 seconds after Hoop starts so the app is fully loaded, then copies:
-//   auth: <Firebase ID token from Authorization header>
-//   refresh token: <Firebase refresh token from Hoop's keychain>
-// to the clipboard. Never copies refresh-token-only.
+// - Auth token: from the live Authorization: Bearer <jwt> header.
+// - Refresh token: from Firebase's live securetoken.googleapis.com response
+//   (top-level refresh_token / id_token). Keychain is NOT touched.
+// - Waits 40 seconds after the first API request before copying so Hoop is
+//   fully loaded. Clipboard always has `auth: ...` (plus refresh token if seen).
+// - Never copies refresh-token-only.
 
 static NSString *gLastIdToken = nil;
 static NSString *gLastRefreshToken = nil;
 static NSString *gLastClipboard = nil;
 static BOOL gReady = NO;
-static BOOL gScanStarted = NO;
+static BOOL gDelayScheduled = NO;
 static NSTimeInterval gLastPopup = 0;
 
 static NSString *Base64URLToBase64(NSString *value) {
@@ -38,25 +39,6 @@ static BOOL IsHoopToken(NSString *value) {
     if (!json) return NO;
     NSString *lower = [json lowercaseString];
     return [lower containsString:@"securetoken.google.com"] && [lower containsString:@"hoop"];
-}
-
-static NSString *RefreshTokenFromString(NSString *content) {
-    if (![content isKindOfClass:NSString.class] || content.length < 20) return nil;
-    NSString *c = [content stringByReplacingOccurrencesOfString:@"\\\"" withString:@"\""];
-    c = [c stringByReplacingOccurrencesOfString:@"&quot;" withString:@"\""];
-    NSRegularExpression *keyRe = [NSRegularExpression regularExpressionWithPattern:
-        @"(?i)refresh[_-]?token[\\\"'\\s:=]+([A-Za-z0-9._\\-/+=]{20,})" options:0 error:NULL];
-    for (NSTextCheckingResult *m in [keyRe matchesInString:c options:0 range:NSMakeRange(0, c.length)]) {
-        if (m.numberOfRanges > 1) {
-            NSString *v = [c substringWithRange:[m rangeAtIndex:1]];
-            if (v.length >= 20 && v.length <= 2048) return v;
-        }
-    }
-    NSRegularExpression *prefixRe = [NSRegularExpression regularExpressionWithPattern:
-        @"(?:AMf-vB|AEu4|1//0)[A-Za-z0-9._\\-/+=]{15,}" options:0 error:NULL];
-    NSTextCheckingResult *m = [prefixRe firstMatchInString:c options:0 range:NSMakeRange(0, c.length)];
-    if (m) return [c substringWithRange:m.range];
-    return nil;
 }
 
 static UIWindow *HoopKeyWindow(void) {
@@ -119,8 +101,19 @@ static void UpdateClipboard(void) {
     });
 }
 
+static void ScheduleReadyIfNeeded(void) {
+    if (gDelayScheduled) return;
+    gDelayScheduled = YES;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(40.0 * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{
+        gReady = YES;
+        UpdateClipboard();
+    });
+}
+
 static void SetIdToken(NSString *token) {
     if (!IsHoopToken(token)) return;
+    ScheduleReadyIfNeeded();
     if (gLastIdToken && [gLastIdToken isEqualToString:token]) return;
     gLastIdToken = token;
     UpdateClipboard();
@@ -131,65 +124,6 @@ static void SetRefreshToken(NSString *token) {
     if (gLastRefreshToken && [gLastRefreshToken isEqualToString:token]) return;
     gLastRefreshToken = token;
     UpdateClipboard();
-}
-
-/// Scans a keychain item's bytes for the refresh token without walking any
-/// recursive/cyclic structure: regex on the raw string plus top-level strings
-/// from a property list ($objects for NSKeyedArchiver archives).
-static NSString *RefreshTokenFromData(NSData *data) {
-    if (!data.length || data.length > 2 * 1024 * 1024) return nil;
-    @try {
-        NSString *raw = [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding];
-        if (!raw) raw = [[NSString alloc] initWithData:data encoding:NSISOLatin1StringEncoding];
-        if (raw.length && raw.length <= 200000) {
-            NSString *rt = RefreshTokenFromString(raw);
-            if (rt.length) return rt;
-        }
-        id plist = [NSPropertyListSerialization propertyListWithData:data
-            options:NSPropertyListImmutable format:NULL error:NULL];
-        if ([plist isKindOfClass:NSDictionary.class]) {
-            id objs = ((NSDictionary *)plist)[@"$objects"];
-            if ([objs isKindOfClass:NSArray.class]) {
-                for (id obj in (NSArray *)objs) {
-                    if ([obj isKindOfClass:NSString.class]) {
-                        NSString *s = (NSString *)obj;
-                        if ([s hasPrefix:@"AMf-vB"] || [s hasPrefix:@"AEu4"] || [s hasPrefix:@"1//0"]) return s;
-                    }
-                }
-            }
-        }
-    } @catch (NSException *e) {
-    }
-    return nil;
-}
-
-static void ScanKeychainForRefreshToken(void) {
-    if (gLastRefreshToken.length) return;
-    @try {
-        NSDictionary *query = @{
-            (__bridge id)kSecClass: (__bridge id)kSecClassGenericPassword,
-            (__bridge id)kSecReturnData: @YES,
-            (__bridge id)kSecMatchLimit: (__bridge id)kSecMatchLimitAll,
-        };
-        CFTypeRef result = NULL;
-        OSStatus status = SecItemCopyMatching((__bridge CFDictionaryRef)query, &result);
-        if (status != errSecSuccess || !result) return;
-        id items = (__bridge id)result;
-        if ([items isKindOfClass:NSDictionary.class]) items = @[items];
-        if ([items isKindOfClass:NSArray.class]) {
-            for (id item in (NSArray *)items) {
-                if ([item isKindOfClass:NSData.class]) {
-                    NSString *rt = RefreshTokenFromData((NSData *)item);
-                    if (rt.length) {
-                        SetRefreshToken(rt);
-                        break;
-                    }
-                }
-            }
-        }
-        CFRelease(result);
-    } @catch (NSException *e) {
-    }
 }
 
 static NSString *TokenFromHeaders(NSDictionary *headers) {
@@ -215,14 +149,7 @@ static NSString *TokenFromHeaders(NSDictionary *headers) {
 static void HandleRequest(NSURLRequest *request) {
     if (!request) return;
     NSString *token = TokenFromHeaders(request.allHTTPHeaderFields);
-    if (!token) return;
-    SetIdToken(token);
-    if (gReady && !gLastRefreshToken.length && !gScanStarted) {
-        gScanStarted = YES;
-        dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
-            ScanKeychainForRefreshToken();
-        });
-    }
+    if (token) SetIdToken(token);
 }
 
 %hook NSURLSessionTask
@@ -233,22 +160,25 @@ static void HandleRequest(NSURLRequest *request) {
 }
 %end
 
+// Only inspect top-level refresh_token / id_token keys (Firebase securetoken
+// responses). No recursive walking, no keychain access.
+%hook NSJSONSerialization
++ (id)JSONObjectWithData:(NSData *)data options:(NSJSONReadingOptions)opt error:(NSError **)error {
+    id obj = %orig;
+    @try {
+        if ([obj isKindOfClass:NSDictionary.class]) {
+            NSDictionary *dict = (NSDictionary *)obj;
+            id rt = dict[@"refresh_token"];
+            id idt = dict[@"id_token"];
+            if ([idt isKindOfClass:NSString.class] && IsHoopToken((NSString *)idt)) SetIdToken((NSString *)idt);
+            if ([rt isKindOfClass:NSString.class] && [(NSString *)rt length] >= 20) SetRefreshToken((NSString *)rt);
+        }
+    } @catch (NSException *e) {
+    }
+    return obj;
+}
+%end
+
 %ctor {
     %init;
-    // Wait 40 seconds after Hoop starts before touching keychain/clipboard.
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(40.0 * NSEC_PER_SEC)),
-                   dispatch_get_main_queue(), ^{
-        gReady = YES;
-        if (!gLastRefreshToken.length && !gScanStarted) {
-            gScanStarted = YES;
-            dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
-                ScanKeychainForRefreshToken();
-                dispatch_async(dispatch_get_main_queue(), ^{
-                    UpdateClipboard();
-                });
-            });
-        } else {
-            UpdateClipboard();
-        }
-    });
 }
