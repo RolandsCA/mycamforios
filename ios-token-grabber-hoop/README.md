@@ -1,14 +1,30 @@
 # Hoop Token Grab (iOS tweak)
 
 Jailbreak tweak for **Dopamine** (rootless, ElleKit) that copies the Hoop
-session token to the clipboard. It is the Hoop counterpart of
-`../ios-token-grabber` (BeFriend).
+Firebase **ID token** and **refresh token** to the clipboard. It is the Hoop
+counterpart of `../ios-token-grabber` (BeFriend).
 
 ## How it works
 
 Hoop sends every API call with `Authorization: Bearer <Firebase ID token>`.
 The tweak hooks `-[NSURLSessionTask resume]` and reads the header from the
 finished request, so it catches every call regardless of the HTTP stack.
+
+The long-lived **Firebase refresh token** is picked up from:
+- the `securetoken.googleapis.com` refresh response (`refresh_token` / `id_token`)
+  via a `NSJSONSerialization` hook,
+- Hoop's keychain entries (Firebase Auth archive) and `NSUserDefaults`.
+
+Clipboard format (pasted straight into Hoop Dashboard → Add Account → Bearer Token):
+
+```text
+auth: <Firebase ID token>
+refresh token: <Firebase refresh token>
+```
+
+The dashboard parses both lines and stores the refresh token for the **Refresh
+Token** button. When the refresh token isn't known yet, the clipboard has just
+`auth: <id token>`.
 
 A value is accepted only when it is a three-part JWT whose payload names
 **both** `securetoken.google.com` and `hoop` (the ID token of Firebase project
