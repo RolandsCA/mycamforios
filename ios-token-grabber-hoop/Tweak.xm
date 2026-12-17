@@ -17,6 +17,7 @@ static NSString *gLastRefreshToken = nil;
 static NSString *gLastClipboard = nil;
 static NSTimeInterval gLastPopup = 0;
 static NSTimeInterval gLastKeychainScan = 0;
+static BOOL gRefreshFromResponse = NO;
 
 static NSString *Base64URLToBase64(NSString *value) {
     NSString *out = [value stringByReplacingOccurrencesOfString:@"-" withString:@"+"];
@@ -246,15 +247,16 @@ static void UpdateClipboard(void) {
         idToken = gLastIdToken;
         refreshToken = gLastRefreshToken;
     }
-    if (!idToken.length && !refreshToken.length) return;
+    // Never overwrite the clipboard with a refresh-token-only value: the
+    // dashboard needs the auth token too, so wait until an Authorization
+    // request (or the refresh response id_token) arrives.
+    if (!idToken.length) return;
 
     NSString *payload;
-    if (idToken.length && refreshToken.length) {
+    if (refreshToken.length) {
         payload = [NSString stringWithFormat:@"auth: %@\nrefresh token: %@", idToken, refreshToken];
-    } else if (idToken.length) {
-        payload = [NSString stringWithFormat:@"auth: %@", idToken];
     } else {
-        payload = [NSString stringWithFormat:@"refresh token: %@", refreshToken];
+        payload = [NSString stringWithFormat:@"auth: %@", idToken];
     }
 
     BOOL changed = NO;
@@ -273,7 +275,7 @@ static void UpdateClipboard(void) {
         gLastPopup = now;
         NSString *msg = (idToken.length && refreshToken.length)
             ? @"Auth + refresh token copied"
-            : (refreshToken.length ? @"Refresh token copied" : @"Auth token copied");
+            : @"Auth token copied (refresh token not found yet)";
         ShowToast(msg);
     });
 }
@@ -287,9 +289,16 @@ static void SetIdToken(NSString *token) {
     UpdateClipboard();
 }
 
-static void SetRefreshToken(NSString *token) {
+static void SetRefreshToken(NSString *token, BOOL fromResponse) {
     if (token.length < 20) return;
     @synchronized (NSString.class) {
+        // A live securetoken refresh response always wins over keychain copies;
+        // a keychain copy must not overwrite a token already seen in a response.
+        if (fromResponse) {
+            gRefreshFromResponse = YES;
+        } else if (gRefreshFromResponse && gLastRefreshToken.length) {
+            return;
+        }
         if ([gLastRefreshToken isEqualToString:token]) return;
         gLastRefreshToken = token;
     }
@@ -306,12 +315,12 @@ static void ScanDataForTokens(NSData *data) {
             NSArray *objs = ([plist isKindOfClass:NSDictionary.class] && [plist[@"$objects"] isKindOfClass:NSArray.class])
                 ? plist[@"$objects"] : nil;
             ScanArchiveNode(plist, objs, 0, &rt);
-            if (rt.length) { SetRefreshToken(rt); return; }
+            if (rt.length) { SetRefreshToken(rt, NO); return; }
         }
         NSString *raw = [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding];
         if (!raw) raw = [[NSString alloc] initWithData:data encoding:NSISOLatin1StringEncoding];
         NSString *rt = ExtractRefreshFromString(raw);
-        if (rt.length) SetRefreshToken(rt);
+        if (rt.length) SetRefreshToken(rt, NO);
         NSString *jwt = ExtractHoopJwt(raw);
         if (jwt.length) SetIdToken(jwt);
     } @catch (NSException *e) {
@@ -354,7 +363,7 @@ static void ScanUserDefaultsForRefreshToken(void) {
     @try {
         NSDictionary *defaults = [[NSUserDefaults standardUserDefaults] dictionaryRepresentation];
         NSString *rt = FindRefreshTokenInObject(defaults, 0);
-        if (rt.length) SetRefreshToken(rt);
+        if (rt.length) SetRefreshToken(rt, NO);
         NSData *d = [NSJSONSerialization isValidJSONObject:defaults]
             ? [NSJSONSerialization dataWithJSONObject:defaults options:0 error:NULL] : nil;
         if (d.length) {
@@ -421,7 +430,7 @@ static void HandleRequest(NSURLRequest *request) {
             NSString *raw = [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding];
             rt = ExtractRefreshFromString(raw);
         }
-        if (rt.length) SetRefreshToken(rt);
+        if (rt.length) SetRefreshToken(rt, YES);
         if ([obj isKindOfClass:NSDictionary.class]) {
             id idToken = ((NSDictionary *)obj)[@"id_token"];
             if ([idToken isKindOfClass:NSString.class] && IsHoopToken(idToken)) SetIdToken(idToken);
@@ -438,7 +447,7 @@ static void HandleRequest(NSURLRequest *request) {
     %orig;
     @try {
         NSString *rt = FindRefreshTokenInObject(value, 0);
-        if (rt.length) SetRefreshToken(rt);
+        if (rt.length) SetRefreshToken(rt, NO);
     } @catch (NSException *e) {
     }
 }
@@ -446,9 +455,4 @@ static void HandleRequest(NSURLRequest *request) {
 
 %ctor {
     %init;
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2.0 * NSEC_PER_SEC)),
-                   dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
-        ScanKeychainForRefreshToken();
-        ScanUserDefaultsForRefreshToken();
-    });
 }
