@@ -1,8 +1,8 @@
 Package: com.hoop.tokengrabber
 Name: Hoop Token Grab
-Version: 1.1.7
+Version: 1.1.8
 Architecture: iphoneos-arm64
-Description: Crash-safe Hoop grabber: no keychain/Security access; grabs live auth token + securetoken refresh response, 40s delay.
+Description: Stable Hoop token grabber baseline (Authorization header only, no keychain/JSON hooks).
 Maintainer: local
 Author: local
 Section: Tweaks
