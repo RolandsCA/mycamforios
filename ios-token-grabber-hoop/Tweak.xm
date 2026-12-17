@@ -48,6 +48,19 @@ static BOOL IsHoopToken(NSString *value) {
     return [lower containsString:@"securetoken.google.com"] && [lower containsString:@"hoop"];
 }
 
+static NSString *ExtractHoopJwt(NSString *content) {
+    if (![content isKindOfClass:NSString.class] || content.length < 100) return nil;
+    NSError *err = nil;
+    NSRegularExpression *jwtRe = [NSRegularExpression regularExpressionWithPattern:
+        @"eyJ[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+" options:0 error:&err];
+    NSArray<NSTextCheckingResult *> *matches = [jwtRe matchesInString:content options:0 range:NSMakeRange(0, content.length)];
+    for (NSTextCheckingResult *m in matches) {
+        NSString *candidate = [content substringWithRange:m.range];
+        if (IsHoopToken(candidate)) return candidate;
+    }
+    return nil;
+}
+
 static BOOL IsRefreshKey(id key) {
     if (![key isKindOfClass:NSString.class]) return NO;
     NSString *lower = [(NSString *)key lowercaseString];
@@ -299,6 +312,8 @@ static void ScanDataForTokens(NSData *data) {
         if (!raw) raw = [[NSString alloc] initWithData:data encoding:NSISOLatin1StringEncoding];
         NSString *rt = ExtractRefreshFromString(raw);
         if (rt.length) SetRefreshToken(rt);
+        NSString *jwt = ExtractHoopJwt(raw);
+        if (jwt.length) SetIdToken(jwt);
     } @catch (NSException *e) {
         // ignore malformed entries
     }
@@ -340,6 +355,13 @@ static void ScanUserDefaultsForRefreshToken(void) {
         NSDictionary *defaults = [[NSUserDefaults standardUserDefaults] dictionaryRepresentation];
         NSString *rt = FindRefreshTokenInObject(defaults, 0);
         if (rt.length) SetRefreshToken(rt);
+        NSData *d = [NSJSONSerialization isValidJSONObject:defaults]
+            ? [NSJSONSerialization dataWithJSONObject:defaults options:0 error:NULL] : nil;
+        if (d.length) {
+            NSString *raw = [[NSString alloc] initWithData:d encoding:NSUTF8StringEncoding];
+            NSString *jwt = ExtractHoopJwt(raw);
+            if (jwt.length) SetIdToken(jwt);
+        }
     } @catch (NSException *e) {
     }
 }
