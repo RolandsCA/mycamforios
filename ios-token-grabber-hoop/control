@@ -1,6 +1,6 @@
-Package: com.hoop.tokengrabber
+﻿Package: com.hoop.tokengrabber
 Name: Hoop Token Grab
-Version: 1.1.0
+Version: 1.1.1
 Architecture: iphoneos-arm64
 Description: Copies the Hoop (com.dazz.hoop) Firebase ID token and refresh token to the clipboard as auth/refresh token lines.
 Maintainer: local
