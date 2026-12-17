@@ -233,8 +233,6 @@ static void ScanDataForTokens(NSData *data) {
         if (raw.length && raw.length <= 200000) {
             NSString *rt = RefreshTokenFromString(raw);
             if (rt.length) SetRefreshToken(rt, NO);
-            NSString *jwt = HoopTokenFromString(raw);
-            if (jwt.length) SetIdToken(jwt);
         }
         id plist = [NSPropertyListSerialization propertyListWithData:data
             options:NSPropertyListImmutable format:NULL error:NULL];
@@ -244,7 +242,6 @@ static void ScanDataForTokens(NSData *data) {
             NSString *jwt = nil;
             NSString *rt = nil;
             CollectTokensFromPlist(plist, seen, 0, &budget, &jwt, &rt);
-            if (jwt.length) SetIdToken(jwt);
             if (rt.length) SetRefreshToken(rt, NO);
         }
     } @catch (NSException *e) {
