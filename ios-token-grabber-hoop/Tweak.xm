@@ -118,7 +118,7 @@ static void UpdateClipboard(void) {
         refreshToken = gLastRefreshToken;
         apiKey = gLastApiKey;
     }
-    // Wait until the 15s startup delay finishes so Hoop is fully loaded.
+    // Wait until the 40s startup delay finishes so Hoop is fully loaded.
     if (!gReady) return;
     // Never write refresh-only to the clipboard; wait for the auth token.
     if (!idToken.length) return;
@@ -349,9 +349,9 @@ static void HandleRequest(NSURLRequest *request) {
 
 %ctor {
     %init;
-    // Wait 15 seconds after Hoop starts so the app is fully open before
+    // Wait 40 seconds after Hoop starts so the app is fully open before
     // touching the clipboard or keychain.
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(15.0 * NSEC_PER_SEC)),
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(40.0 * NSEC_PER_SEC)),
                    dispatch_get_main_queue(), ^{
         @synchronized (NSString.class) {
             gReady = YES;
