@@ -1,8 +1,8 @@
 Package: com.hoop.tokengrabber
 Name: Hoop Token Grab
-Version: 1.1.5
+Version: 1.1.6
 Architecture: iphoneos-arm64
-Description: Copies the Hoop (com.dazz.hoop) live Firebase ID token + refresh token + API key after a 40s startup delay.
+Description: Minimal crash-safe Hoop token grabber: waits 40s, copies auth + refresh token (never refresh-only) to clipboard.
 Maintainer: local
 Author: local
 Section: Tweaks
