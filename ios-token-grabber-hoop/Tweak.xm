@@ -2,23 +2,19 @@
 #import <UIKit/UIKit.h>
 #import <Security/Security.h>
 
-// Hoop (com.dazz.hoop) iOS token grabber.
+// Hoop (com.dazz.hoop) iOS token grabber - minimal, crash-safe version.
 //
-// Copies a single clipboard block with:
-//   auth: <Firebase ID token>
-//   refresh token: <Firebase refresh token>
-//   api key: <Firebase API key>   (when seen in the securetoken request URL)
-//
-// The Hoop Dashboard parses this block directly in Add Account.
+// Waits 40 seconds after Hoop starts so the app is fully loaded, then copies:
+//   auth: <Firebase ID token from Authorization header>
+//   refresh token: <Firebase refresh token from Hoop's keychain>
+// to the clipboard. Never copies refresh-token-only.
 
 static NSString *gLastIdToken = nil;
 static NSString *gLastRefreshToken = nil;
-static NSString *gLastApiKey = nil;
 static NSString *gLastClipboard = nil;
-static BOOL gRefreshFromResponse = NO;
-static NSTimeInterval gLastPopup = 0;
-static NSTimeInterval gLastKeychainScan = 0;
 static BOOL gReady = NO;
+static BOOL gScanStarted = NO;
+static NSTimeInterval gLastPopup = 0;
 
 static NSString *Base64URLToBase64(NSString *value) {
     NSString *out = [value stringByReplacingOccurrencesOfString:@"-" withString:@"+"];
@@ -30,7 +26,6 @@ static NSString *Base64URLToBase64(NSString *value) {
     return out;
 }
 
-/// YES only for a real Hoop session token (Firebase ID token of hoop-prod).
 static BOOL IsHoopToken(NSString *value) {
     if (![value isKindOfClass:NSString.class]) return NO;
     if (value.length < 100 || value.length > 4096) return NO;
@@ -54,7 +49,7 @@ static NSString *RefreshTokenFromString(NSString *content) {
     for (NSTextCheckingResult *m in [keyRe matchesInString:c options:0 range:NSMakeRange(0, c.length)]) {
         if (m.numberOfRanges > 1) {
             NSString *v = [c substringWithRange:[m rangeAtIndex:1]];
-            if (v.length >= 20) return v;
+            if (v.length >= 20 && v.length <= 2048) return v;
         }
     }
     NSRegularExpression *prefixRe = [NSRegularExpression regularExpressionWithPattern:
@@ -64,30 +59,22 @@ static NSString *RefreshTokenFromString(NSString *content) {
     return nil;
 }
 
-static NSString *HoopTokenFromString(NSString *content) {
-    if (![content isKindOfClass:NSString.class] || content.length < 100 || content.length > 200000) return nil;
-    NSRegularExpression *jwtRe = [NSRegularExpression regularExpressionWithPattern:
-        @"eyJ[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+" options:0 error:NULL];
-    for (NSTextCheckingResult *m in [jwtRe matchesInString:content options:0 range:NSMakeRange(0, content.length)]) {
-        NSString *candidate = [content substringWithRange:m.range];
-        if (IsHoopToken(candidate)) return candidate;
+static UIWindow *HoopKeyWindow(void) {
+    UIApplication *application = UIApplication.sharedApplication;
+    UIWindow *fallback = nil;
+    for (UIScene *scene in application.connectedScenes) {
+        if (![scene isKindOfClass:UIWindowScene.class]) continue;
+        for (UIWindow *window in ((UIWindowScene *)scene).windows) {
+            if (window.isKeyWindow) return window;
+            if (!fallback) fallback = window;
+        }
     }
-    return nil;
+    return fallback;
 }
 
 static void ShowToast(NSString *message) {
-    UIWindow *window = nil;
-    UIApplication *application = UIApplication.sharedApplication;
-    for (UIScene *scene in application.connectedScenes) {
-        if (![scene isKindOfClass:UIWindowScene.class]) continue;
-        for (UIWindow *w in ((UIWindowScene *)scene).windows) {
-            if (w.isKeyWindow) { window = w; break; }
-            if (!window) window = w;
-        }
-        if (window) break;
-    }
+    UIWindow *window = HoopKeyWindow();
     if (!window) return;
-
     UILabel *label = [[UILabel alloc] init];
     label.text = message;
     label.font = [UIFont systemFontOfSize:15 weight:UIFontWeightSemibold];
@@ -112,29 +99,16 @@ static void ShowToast(NSString *message) {
 }
 
 static void UpdateClipboard(void) {
-    NSString *idToken, *refreshToken, *apiKey;
-    @synchronized (NSString.class) {
-        idToken = gLastIdToken;
-        refreshToken = gLastRefreshToken;
-        apiKey = gLastApiKey;
-    }
-    // Wait until the 40s startup delay finishes so Hoop is fully loaded.
     if (!gReady) return;
-    // Never write refresh-only to the clipboard; wait for the auth token.
-    if (!idToken.length) return;
+    NSString *idToken = gLastIdToken;
+    NSString *refreshToken = gLastRefreshToken;
+    if (!idToken.length) return; // never copy refresh-only
 
     NSMutableString *payload = [NSMutableString stringWithFormat:@"auth: %@", idToken];
     if (refreshToken.length) [payload appendFormat:@"\nrefresh token: %@", refreshToken];
-    if (apiKey.length) [payload appendFormat:@"\napi key: %@", apiKey];
 
-    BOOL changed = NO;
-    @synchronized (NSString.class) {
-        if (![gLastClipboard isEqualToString:payload]) {
-            gLastClipboard = payload;
-            changed = YES;
-        }
-    }
-    if (!changed) return;
+    if (gLastClipboard && [gLastClipboard isEqualToString:payload]) return;
+    gLastClipboard = payload;
 
     dispatch_async(dispatch_get_main_queue(), ^{
         [UIPasteboard generalPasteboard].string = payload;
@@ -147,111 +121,50 @@ static void UpdateClipboard(void) {
 
 static void SetIdToken(NSString *token) {
     if (!IsHoopToken(token)) return;
-    @synchronized (NSString.class) {
-        if ([gLastIdToken isEqualToString:token]) return;
-        gLastIdToken = token;
-    }
+    if (gLastIdToken && [gLastIdToken isEqualToString:token]) return;
+    gLastIdToken = token;
     UpdateClipboard();
 }
 
-static void SetRefreshToken(NSString *token, BOOL fromResponse) {
+static void SetRefreshToken(NSString *token) {
     if (token.length < 20 || token.length > 2048) return;
-    @synchronized (NSString.class) {
-        if (fromResponse) {
-            gRefreshFromResponse = YES;
-        } else if (gRefreshFromResponse && gLastRefreshToken.length) {
-            return; // live response token beats keychain copy
-        }
-        if ([gLastRefreshToken isEqualToString:token]) return;
-        gLastRefreshToken = token;
-    }
+    if (gLastRefreshToken && [gLastRefreshToken isEqualToString:token]) return;
+    gLastRefreshToken = token;
     UpdateClipboard();
 }
 
-static void SetApiKey(NSString *key) {
-    if (key.length < 30 || key.length > 120 || ![key hasPrefix:@"AIza"]) return;
-    @synchronized (NSString.class) {
-        if ([gLastApiKey isEqualToString:key]) return;
-        gLastApiKey = key;
-    }
-    UpdateClipboard();
-}
-
-/// Bounded walk of plist/JSON objects collecting Hoop JWT + refresh token strings.
-/// No UID resolution / no cycle chasing, so it cannot explode or recurse forever.
-static void CollectTokensFromPlist(id node, NSMutableSet *seen, int depth, NSUInteger *budget,
-                                   NSString **outJwt, NSString **outRefresh) {
-    if (!node || depth > 6 || *budget == 0 || (*outJwt && *outRefresh)) return;
-    (*budget)--;
-    if ([node isKindOfClass:NSString.class]) {
-        NSString *s = (NSString *)node;
-        if (s.length >= 20 && s.length <= 4096) {
-            if (!*outRefresh && ([s hasPrefix:@"AMf-vB"] || [s hasPrefix:@"AEu4"] || [s hasPrefix:@"1//0"])) {
-                *outRefresh = s;
-            } else if (!*outRefresh) {
-                NSString *rt = RefreshTokenFromString(s);
-                if (rt.length) *outRefresh = rt;
-            }
-            if (!*outJwt && [s hasPrefix:@"eyJ"]) {
-                NSString *jwt = HoopTokenFromString(s);
-                if (jwt.length) *outJwt = jwt;
-            }
-        }
-        return;
-    }
-    if ([node isKindOfClass:NSDictionary.class]) {
-        if ([seen containsObject:@((uintptr_t)(__bridge void *)node)]) return;
-        [seen addObject:@((uintptr_t)(__bridge void *)node)];
-        NSDictionary *d = (NSDictionary *)node;
-        for (id key in d) {
-            if (*budget == 0) return;
-            if ([key isKindOfClass:NSString.class]) {
-                NSString *ks = (NSString *)key;
-                if (ks.length >= 20 && ([ks hasPrefix:@"AMf-vB"] || [ks hasPrefix:@"eyJ"])) {
-                    CollectTokensFromPlist(ks, seen, depth + 1, budget, outJwt, outRefresh);
-                }
-            }
-            CollectTokensFromPlist(d[key], seen, depth + 1, budget, outJwt, outRefresh);
-        }
-        return;
-    }
-    if ([node isKindOfClass:NSArray.class]) {
-        if ([seen containsObject:@((uintptr_t)(__bridge void *)node)]) return;
-        [seen addObject:@((uintptr_t)(__bridge void *)node)];
-        for (id item in (NSArray *)node) {
-            if (*budget == 0) return;
-            CollectTokensFromPlist(item, seen, depth + 1, budget, outJwt, outRefresh);
-        }
-    }
-}
-
-static void ScanDataForTokens(NSData *data) {
-    if (!data.length || data.length > 2 * 1024 * 1024) return;
+/// Scans a keychain item's bytes for the refresh token without walking any
+/// recursive/cyclic structure: regex on the raw string plus top-level strings
+/// from a property list ($objects for NSKeyedArchiver archives).
+static NSString *RefreshTokenFromData(NSData *data) {
+    if (!data.length || data.length > 2 * 1024 * 1024) return nil;
     @try {
         NSString *raw = [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding];
         if (!raw) raw = [[NSString alloc] initWithData:data encoding:NSISOLatin1StringEncoding];
         if (raw.length && raw.length <= 200000) {
             NSString *rt = RefreshTokenFromString(raw);
-            if (rt.length) SetRefreshToken(rt, NO);
+            if (rt.length) return rt;
         }
         id plist = [NSPropertyListSerialization propertyListWithData:data
             options:NSPropertyListImmutable format:NULL error:NULL];
-        if (plist) {
-            NSMutableSet *seen = [NSMutableSet set];
-            NSUInteger budget = 4000;
-            NSString *jwt = nil;
-            NSString *rt = nil;
-            CollectTokensFromPlist(plist, seen, 0, &budget, &jwt, &rt);
-            if (rt.length) SetRefreshToken(rt, NO);
+        if ([plist isKindOfClass:NSDictionary.class]) {
+            id objs = ((NSDictionary *)plist)[@"$objects"];
+            if ([objs isKindOfClass:NSArray.class]) {
+                for (id obj in (NSArray *)objs) {
+                    if ([obj isKindOfClass:NSString.class]) {
+                        NSString *s = (NSString *)obj;
+                        if ([s hasPrefix:@"AMf-vB"] || [s hasPrefix:@"AEu4"] || [s hasPrefix:@"1//0"]) return s;
+                    }
+                }
+            }
         }
     } @catch (NSException *e) {
     }
+    return nil;
 }
 
 static void ScanKeychainForRefreshToken(void) {
-    NSTimeInterval now = [[NSDate date] timeIntervalSince1970];
-    if (now - gLastKeychainScan < 20.0) return;
-    gLastKeychainScan = now;
+    if (gLastRefreshToken.length) return;
     @try {
         NSDictionary *query = @{
             (__bridge id)kSecClass: (__bridge id)kSecClassGenericPassword,
@@ -265,8 +178,13 @@ static void ScanKeychainForRefreshToken(void) {
         if ([items isKindOfClass:NSDictionary.class]) items = @[items];
         if ([items isKindOfClass:NSArray.class]) {
             for (id item in (NSArray *)items) {
-                if ([item isKindOfClass:NSData.class]) ScanDataForTokens((NSData *)item);
-                if (gLastRefreshToken.length && gLastIdToken.length) break;
+                if ([item isKindOfClass:NSData.class]) {
+                    NSString *rt = RefreshTokenFromData((NSData *)item);
+                    if (rt.length) {
+                        SetRefreshToken(rt);
+                        break;
+                    }
+                }
             }
         }
         CFRelease(result);
@@ -297,19 +215,10 @@ static NSString *TokenFromHeaders(NSDictionary *headers) {
 static void HandleRequest(NSURLRequest *request) {
     if (!request) return;
     NSString *token = TokenFromHeaders(request.allHTTPHeaderFields);
-    if (token) SetIdToken(token);
-
-    NSString *url = request.URL.absoluteString;
-    if (url.length && [url.lowercaseString containsString:@"key=aiza"]) {
-        NSURLComponents *comp = [NSURLComponents componentsWithURL:request.URL resolvingAgainstBaseURL:NO];
-        for (NSURLQueryItem *item in comp.queryItems) {
-            if ([item.name isEqualToString:@"key"] && [item.value hasPrefix:@"AIza"]) {
-                SetApiKey(item.value);
-            }
-        }
-    }
-
-    if (gReady && !gLastRefreshToken.length) {
+    if (!token) return;
+    SetIdToken(token);
+    if (gReady && !gLastRefreshToken.length && !gScanStarted) {
+        gScanStarted = YES;
         dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
             ScanKeychainForRefreshToken();
         });
@@ -324,38 +233,22 @@ static void HandleRequest(NSURLRequest *request) {
 }
 %end
 
-// Firebase refreshes its session via securetoken.googleapis.com and parses the
-// small JSON response with NSJSONSerialization. Only inspect top-level keys
-// (refresh_token / id_token) so this never walks large unrelated JSON.
-%hook NSJSONSerialization
-+ (id)JSONObjectWithData:(NSData *)data options:(NSJSONReadingOptions)opt error:(NSError **)error {
-    id obj = %orig;
-    @try {
-        if ([obj isKindOfClass:NSDictionary.class]) {
-            NSDictionary *dict = (NSDictionary *)obj;
-            id rt = dict[@"refresh_token"];
-            id idt = dict[@"id_token"];
-            if ([idt isKindOfClass:NSString.class] && IsHoopToken((NSString *)idt)) SetIdToken((NSString *)idt);
-            if ([rt isKindOfClass:NSString.class] && [(NSString *)rt length] >= 20) SetRefreshToken((NSString *)rt, YES);
-        }
-    } @catch (NSException *e) {
-    }
-    return obj;
-}
-%end
-
 %ctor {
     %init;
-    // Wait 40 seconds after Hoop starts so the app is fully open before
-    // touching the clipboard or keychain.
+    // Wait 40 seconds after Hoop starts before touching keychain/clipboard.
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(40.0 * NSEC_PER_SEC)),
                    dispatch_get_main_queue(), ^{
-        @synchronized (NSString.class) {
-            gReady = YES;
+        gReady = YES;
+        if (!gLastRefreshToken.length && !gScanStarted) {
+            gScanStarted = YES;
+            dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+                ScanKeychainForRefreshToken();
+                dispatch_async(dispatch_get_main_queue(), ^{
+                    UpdateClipboard();
+                });
+            });
+        } else {
+            UpdateClipboard();
         }
-        UpdateClipboard();
-        dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
-            ScanKeychainForRefreshToken();
-        });
     });
 }
