@@ -2,16 +2,24 @@
 #import <UIKit/UIKit.h>
 #import <objc/message.h>
 
-// Hoop (com.dazz.hoop) iOS token grabber - crash-safe version.
+// Hoop (com.dazz.hoop) iOS token grabber - manual mini bar version.
 //
-// Only hooks the original stable NSURLSessionTask resume Authorization hook.
-// The refresh token is read safely from FirebaseAuth's own current user
-// (FIRAuth.auth.currentUser.refreshToken) on the main thread - no keychain,
-// no Security framework, no NSJSONSerialization hook, no timers.
+// Nothing is copied automatically. The tweak silently remembers the latest
+// Hoop auth token from the Authorization header and shows a small floating
+// "Copy tokens" bar. Tapping it reads FirebaseAuth's live refreshToken from
+// the current user and copies:
+//   auth: <ID token>
+//   refresh token: <refresh token>
+// No keychain, no Security framework, no NSJSONSerialization hook, no timers.
 
 static NSString *gLastToken = nil;
-static NSString *gLastClipboard = nil;
-static NSTimeInterval gLastPopup = 0;
+static UIButton *gCopyBar = nil;
+
+@interface HoopCopyHandler : NSObject
+- (void)copyTapped;
+@end
+
+static void ShowToast(NSString *message);
 
 static NSString *Base64URLToBase64(NSString *value) {
     NSString *out = [value stringByReplacingOccurrencesOfString:@"-" withString:@"+"];
@@ -57,8 +65,7 @@ static NSString *TokenFromHeaders(NSDictionary *headers) {
     return nil;
 }
 
-/// Read the current user's Firebase refresh token from FirebaseAuth itself.
-/// Safe ObjC runtime calls only, guarded with respondsToSelector / @try.
+/// Read live refreshToken from FirebaseAuth current user (FIRAuth.auth.currentUser).
 static NSString *FirebaseRefreshToken(void) {
     @try {
         Class authClass = NSClassFromString(@"FIRAuth");
@@ -112,53 +119,89 @@ static void ShowToast(NSString *message) {
     label.layer.masksToBounds = YES;
     label.alpha = 0;
 
-    CGSize fitted = [label sizeThatFits:CGSizeMake(260, 200)];
+    CGSize fitted = [label sizeThatFits:CGSizeMake(260, 160)];
     label.bounds = CGRectMake(0, 0, fitted.width + 32, fitted.height + 20);
     label.center = CGPointMake(CGRectGetMidX(window.bounds), CGRectGetMaxY(window.bounds) - 150);
     [window addSubview:label];
 
     [UIView animateWithDuration:0.25 animations:^{ label.alpha = 1; } completion:^(BOOL finished) {
-        [UIView animateWithDuration:0.3 delay:2.5 options:0 animations:^{ label.alpha = 0; } completion:^(BOOL done) {
+        [UIView animateWithDuration:0.3 delay:2.2 options:0 animations:^{ label.alpha = 0; } completion:^(BOOL done) {
             [label removeFromSuperview];
         }];
     }];
 }
 
-static void CopyToken(NSString *token) {
-    BOOL tokenChanged = NO;
+@implementation HoopCopyHandler
+- (void)copyTapped {
+    NSString *token = nil;
     @synchronized ([NSString class]) {
-        if (![gLastToken isEqualToString:token]) {
-            gLastToken = token;
-            tokenChanged = YES;
-        }
+        token = gLastToken;
     }
+    NSString *rt = FirebaseRefreshToken();
+    if (!token.length && !rt.length) {
+        ShowToast(@"Open Hoop fully, then tap Copy tokens again");
+        return;
+    }
+    NSString *payload;
+    if (token.length && rt.length) {
+        payload = [NSString stringWithFormat:@"auth: %@\nrefresh token: %@", token, rt];
+    } else if (token.length) {
+        payload = [NSString stringWithFormat:@"auth: %@", token];
+    } else {
+        payload = [NSString stringWithFormat:@"refresh token: %@", rt];
+    }
+    [UIPasteboard generalPasteboard].string = payload;
+    if (token.length && rt.length) {
+        ShowToast(@"Auth + refresh token copied");
+    } else if (token.length) {
+        ShowToast(@"Auth token copied (no refresh token yet)");
+    } else {
+        ShowToast(@"Refresh token copied");
+    }
+}
+@end
+
+static HoopCopyHandler *gCopyHandler = nil;
+
+static void EnsureCopyBar(void) {
     dispatch_async(dispatch_get_main_queue(), ^{
-        NSString *rt = FirebaseRefreshToken();
-        NSString *payload = rt.length
-            ? [NSString stringWithFormat:@"auth: %@\nrefresh token: %@", token, rt]
-            : token;
-        BOOL changed = NO;
-        @synchronized ([NSString class]) {
-            if (![gLastClipboard isEqualToString:payload]) {
-                gLastClipboard = payload;
-                changed = YES;
-            }
+        UIWindow *window = HoopKeyWindow();
+        if (!window) return;
+        if (gCopyBar && gCopyBar.superview == window) return;
+        if (!gCopyHandler) gCopyHandler = [[HoopCopyHandler alloc] init];
+        if (!gCopyBar) {
+            gCopyBar = [UIButton buttonWithType:UIButtonTypeCustom];
+            gCopyBar.backgroundColor = [UIColor colorWithRed:0.06 green:0.08 blue:0.12 alpha:0.92];
+            [gCopyBar setTitle:@"Copy tokens" forState:UIControlStateNormal];
+            [gCopyBar setTitleColor:[UIColor colorWithRed:0.55 green:0.75 blue:1.0 alpha:1.0] forState:UIControlStateNormal];
+            gCopyBar.titleLabel.font = [UIFont systemFontOfSize:13 weight:UIFontWeightSemibold];
+            gCopyBar.layer.cornerRadius = 17;
+            gCopyBar.layer.masksToBounds = YES;
+            gCopyBar.layer.borderWidth = 1;
+            gCopyBar.layer.borderColor = [UIColor colorWithRed:0.35 green:0.55 blue:0.95 alpha:0.55].CGColor;
+            [gCopyBar addTarget:gCopyHandler action:@selector(copyTapped) forControlEvents:UIControlEventTouchUpInside];
         }
-        if (!changed && !tokenChanged) return;
-        [UIPasteboard generalPasteboard].string = payload;
-        NSTimeInterval now = [[NSDate date] timeIntervalSince1970];
-        if (!changed || (now - gLastPopup) < 2.0) return;
-        gLastPopup = now;
-        ShowToast(rt.length
-            ? @"Auth + refresh token copied"
-            : [NSString stringWithFormat:@"Token copied to clipboard (%lu chars)", (unsigned long)token.length]);
+        CGFloat topInset = window.safeAreaInsets.top;
+        CGFloat width = 128, height = 34;
+        gCopyBar.frame = CGRectMake((window.bounds.size.width - width) / 2.0,
+                                    topInset + 6, width, height);
+        gCopyBar.autoresizingMask = UIViewAutoresizingFlexibleLeftMargin | UIViewAutoresizingFlexibleRightMargin;
+        [window addSubview:gCopyBar];
+        [window bringSubviewToFront:gCopyBar];
     });
+}
+
+static void CaptureToken(NSString *token) {
+    @synchronized ([NSString class]) {
+        gLastToken = token;
+    }
+    EnsureCopyBar();
 }
 
 static void HandleRequest(NSURLRequest *request) {
     if (!request) return;
     NSString *token = TokenFromHeaders(request.allHTTPHeaderFields);
-    if (token) CopyToken(token);
+    if (token) CaptureToken(token);
 }
 
 %hook NSURLSessionTask
