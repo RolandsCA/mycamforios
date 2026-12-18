@@ -1,26 +1,22 @@
 #import <Foundation/Foundation.h>
-#import <UIKit/UIKit.h>
 
-// Hoop (com.dazz.hoop) iOS token grabber - persistent "Copy tokens" bar.
+// Hoop (com.dazz.hoop) token grabber - file-based version (no UI, no keychain,
+// no Security, no timers, no pasteboard, no JSON hooks).
 //
-// Nothing is copied until the bar is tapped. Auth token is remembered from
-// Hoop's Authorization header; refresh token comes from either:
-//   1) the app's own securetoken.googleapis.com refresh request body, or
-//   2) a simple keychain scan performed only when the button is tapped.
-// No NSJSONSerialization hook, no timers in ctor, no recursive archive walk.
+// It only remembers the Hoop Authorization token from live requests and writes
+// a plain text file into Hoop's Documents folder:
+//
+//   Documents/hoop_tokens.txt
+//
+//   auth: <Firebase ID token>
+//   refresh token: <refresh token if seen in a securetoken request body>
+//
+// Open Filza -> Apps -> Hoop -> Documents -> hoop_tokens.txt, copy the text and
+// paste it into the Hoop Dashboard Add Account box.
 
 static NSString *gLastToken = nil;
 static NSString *gLastRefreshToken = nil;
-static UIButton *gCopyBar = nil;
-static NSTimer *gBarTimer = nil;
-static void PlaceCopyBar(void);
-
-@interface HoopCopyHandler : NSObject
-- (void)copyTapped;
-- (void)barTick;
-@end
-
-static void ShowToast(NSString *message);
+static NSString *gLastWritten = nil;
 
 static NSString *Base64URLToBase64(NSString *value) {
     NSString *out = [value stringByReplacingOccurrencesOfString:@"-" withString:@"+"];
@@ -70,9 +66,8 @@ static NSString *RefreshTokenFromText(NSString *content) {
     if (![content isKindOfClass:NSString.class] || content.length < 20) return nil;
     NSString *c = [content stringByRemovingPercentEncoding] ?: content;
     c = [c stringByReplacingOccurrencesOfString:@"\\\"" withString:@"\""];
-    c = [c stringByReplacingOccurrencesOfString:@"&quot;" withString:@"\""];
     NSRegularExpression *keyRe = [NSRegularExpression regularExpressionWithPattern:
-        @"(?i)refresh[_-]?token[\\\"'\\s:=]+([A-Za-z0-9._\\-/+=]{20,})" options:0 error:NULL];
+        @"(?i)refresh[_-]?token[\\\"'\\s:=&]+([A-Za-z0-9._\\-/+=]{20,})" options:0 error:NULL];
     for (NSTextCheckingResult *m in [keyRe matchesInString:c options:0 range:NSMakeRange(0, c.length)]) {
         if (m.numberOfRanges > 1) {
             NSString *v = [c substringWithRange:[m rangeAtIndex:1]];
@@ -86,153 +81,59 @@ static NSString *RefreshTokenFromText(NSString *content) {
     return nil;
 }
 
-static NSString *RefreshFromRequestBody(NSURLRequest *request) {
+static void WriteTokensFile(void) {
     @try {
-        NSString *url = request.URL.absoluteString.lowercaseString;
-        if (!url.length) return nil;
-        if (![url containsString:@"securetoken"] && ![url containsString:@"identitytoolkit"]) return nil;
-        NSData *body = request.HTTPBody;
-        if (!body.length) return nil;
-        NSString *text = [[NSString alloc] initWithData:body encoding:NSUTF8StringEncoding];
-        if (!text.length) return nil;
-        return RefreshTokenFromText(text);
-    } @catch (NSException *e) {
-        return nil;
-    }
-}
-
-static UIWindow *HoopKeyWindow(void) {
-    UIApplication *application = UIApplication.sharedApplication;
-    UIWindow *fallback = nil;
-    for (UIScene *scene in application.connectedScenes) {
-        if (![scene isKindOfClass:UIWindowScene.class]) continue;
-        for (UIWindow *window in ((UIWindowScene *)scene).windows) {
-            if (window.isKeyWindow) return window;
-            if (!fallback) fallback = window;
+        NSString *token = nil, *rt = nil;
+        @synchronized ([NSString class]) {
+            token = gLastToken;
+            rt = gLastRefreshToken;
         }
+        if (!token.length) return;
+        NSMutableString *content = [NSMutableString stringWithFormat:@"auth: %@\n", token];
+        if (rt.length) [content appendFormat:@"refresh token: %@\n", rt];
+        @synchronized ([NSString class]) {
+            if ([gLastWritten isEqualToString:content]) return;
+            gLastWritten = content;
+        }
+        NSArray *docs = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES);
+        if (!docs.count) return;
+        NSString *path = [docs[0] stringByAppendingPathComponent:@"hoop_tokens.txt"];
+        [content writeToFile:path atomically:YES encoding:NSUTF8StringEncoding error:nil];
+    } @catch (NSException *e) {
     }
-    return fallback;
-}
-
-static void ShowToast(NSString *message) {
-    UIWindow *window = HoopKeyWindow();
-    if (!window) return;
-    UILabel *label = [[UILabel alloc] init];
-    label.text = message;
-    label.font = [UIFont systemFontOfSize:15 weight:UIFontWeightSemibold];
-    label.textColor = UIColor.whiteColor;
-    label.backgroundColor = [UIColor.blackColor colorWithAlphaComponent:0.85];
-    label.textAlignment = NSTextAlignmentCenter;
-    label.numberOfLines = 0;
-    label.layer.cornerRadius = 10;
-    label.layer.masksToBounds = YES;
-    label.alpha = 0;
-
-    CGSize fitted = [label sizeThatFits:CGSizeMake(260, 160)];
-    label.bounds = CGRectMake(0, 0, fitted.width + 32, fitted.height + 20);
-    label.center = CGPointMake(CGRectGetMidX(window.bounds), CGRectGetMaxY(window.bounds) - 150);
-    [window addSubview:label];
-
-    [UIView animateWithDuration:0.25 animations:^{ label.alpha = 1; } completion:^(BOOL finished) {
-        [UIView animateWithDuration:0.3 delay:4.0 options:0 animations:^{ label.alpha = 0; } completion:^(BOOL done) {
-            [label removeFromSuperview];
-        }];
-    }];
-}
-
-static void FinishCopy(NSString *token, NSString *rt) {
-    NSString *payload;
-    if (token.length && rt.length) {
-        payload = [NSString stringWithFormat:@"auth: %@\nrefresh token: %@", token, rt];
-    } else if (token.length) {
-        payload = [NSString stringWithFormat:@"auth: %@", token];
-    } else {
-        payload = [NSString stringWithFormat:@"refresh token: %@", rt];
-    }
-    [UIPasteboard generalPasteboard].string = payload;
-    if (token.length && rt.length) {
-        ShowToast(@"Auth + refresh token copied");
-    } else if (token.length) {
-        ShowToast(@"Auth token copied (no refresh token seen yet)");
-    } else {
-        ShowToast(@"Refresh token copied");
-    }
-}
-
-@implementation HoopCopyHandler
-- (void)barTick {
-    PlaceCopyBar();
-}
-- (void)copyTapped {
-    NSString *token = nil, *rt = nil;
-    @synchronized ([NSString class]) {
-        token = gLastToken;
-        rt = gLastRefreshToken;
-    }
-    if (!token.length && !rt.length) {
-        ShowToast(@"Open Hoop fully, then tap Copy tokens again");
-        return;
-    }
-    FinishCopy(token, rt);
-}
-@end
-
-static HoopCopyHandler *gCopyHandler = nil;
-
-static void PlaceCopyBar(void) {
-    UIWindow *window = HoopKeyWindow();
-    if (!window) return;
-    if (!gCopyHandler) gCopyHandler = [[HoopCopyHandler alloc] init];
-    if (!gCopyBar) {
-        gCopyBar = [UIButton buttonWithType:UIButtonTypeCustom];
-        gCopyBar.backgroundColor = [UIColor colorWithRed:0.06 green:0.08 blue:0.12 alpha:0.92];
-        [gCopyBar setTitle:@"Copy tokens" forState:UIControlStateNormal];
-        [gCopyBar setTitleColor:[UIColor colorWithRed:0.55 green:0.75 blue:1.0 alpha:1.0] forState:UIControlStateNormal];
-        gCopyBar.titleLabel.font = [UIFont systemFontOfSize:13 weight:UIFontWeightSemibold];
-        gCopyBar.layer.cornerRadius = 17;
-        gCopyBar.layer.masksToBounds = YES;
-        gCopyBar.layer.borderWidth = 1;
-        gCopyBar.layer.borderColor = [UIColor colorWithRed:0.35 green:0.55 blue:0.95 alpha:0.55].CGColor;
-        [gCopyBar addTarget:gCopyHandler action:@selector(copyTapped) forControlEvents:UIControlEventTouchUpInside];
-    }
-    CGFloat topInset = window.safeAreaInsets.top;
-    if (topInset <= 0) topInset = 20;
-    CGFloat width = 128, height = 34;
-    gCopyBar.frame = CGRectMake((window.bounds.size.width - width) / 2.0, topInset + 6, width, height);
-    gCopyBar.autoresizingMask = UIViewAutoresizingFlexibleLeftMargin | UIViewAutoresizingFlexibleRightMargin;
-    gCopyBar.hidden = NO;
-    gCopyBar.alpha = 1.0;
-    if (gCopyBar.superview != window) {
-        [gCopyBar removeFromSuperview];
-        [window addSubview:gCopyBar];
-    }
-    [window bringSubviewToFront:gCopyBar];
-    if (!gBarTimer) {
-        gBarTimer = [NSTimer scheduledTimerWithTimeInterval:0.5 target:gCopyHandler selector:@selector(barTick) userInfo:nil repeats:YES];
-    }
-}
-
-static void EnsureCopyBar(void) {
-    dispatch_async(dispatch_get_main_queue(), ^{
-        PlaceCopyBar();
-    });
 }
 
 static void HandleRequest(NSURLRequest *request) {
     if (!request) return;
-    NSString *token = TokenFromHeaders(request.allHTTPHeaderFields);
-    if (token) {
-        @synchronized ([NSString class]) {
-            gLastToken = token;
+    @try {
+        NSString *token = TokenFromHeaders(request.allHTTPHeaderFields);
+        BOOL changed = NO;
+        if (token.length) {
+            @synchronized ([NSString class]) {
+                if (![gLastToken isEqualToString:token]) {
+                    gLastToken = token;
+                    changed = YES;
+                }
+            }
         }
-        EnsureCopyBar();
-    }
-    NSString *rt = RefreshFromRequestBody(request);
-    if (rt.length) {
-        @synchronized ([NSString class]) {
-            gLastRefreshToken = rt;
+        NSString *url = request.URL.absoluteString.lowercaseString;
+        if (url.length && ([url containsString:@"securetoken"] || ![url containsString:@"identitytoolkit"] == NO)) {
+            NSData *body = request.HTTPBody;
+            if (body.length) {
+                NSString *text = [[NSString alloc] initWithData:body encoding:NSUTF8StringEncoding];
+                NSString *rt = RefreshTokenFromText(text);
+                if (rt.length) {
+                    @synchronized ([NSString class]) {
+                        if (![gLastRefreshToken isEqualToString:rt]) {
+                            gLastRefreshToken = rt;
+                            changed = YES;
+                        }
+                    }
+                }
+            }
         }
-        EnsureCopyBar();
+        if (changed || token.length) WriteTokensFile();
+    } @catch (NSException *e) {
     }
 }
 
