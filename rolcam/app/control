@@ -1,0 +1,9 @@
+Package: com.rolcam.app
+Name: RolCAM
+Version: 1.0.0
+Architecture: iphoneos-arm64
+Description: RolCAM companion app - pick a gallery picture and toggle camera spoofing.
+Maintainer: local
+Author: local
+Section: Tweaks
+Depends: mobilesubstrate
