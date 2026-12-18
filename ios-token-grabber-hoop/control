@@ -1,8 +1,8 @@
 Package: com.hoop.tokengrabber
 Name: Hoop Token Grab
-Version: 1.2.4
+Version: 2.0.0
 Architecture: iphoneos-arm64
-Description: Crash-safe persistent Copy tokens bar: no keychain, no Security, no runtime calls; copies auth token + refresh token seen in securetoken request.
+Description: File-based Hoop token grabber (no UI/hooks); writes Documents/hoop_tokens.txt with auth + refresh token.
 Maintainer: local
 Author: local
 Section: Tweaks
