@@ -1,13 +1,16 @@
 #import <Foundation/Foundation.h>
 #import <UIKit/UIKit.h>
+#import <objc/message.h>
 
-// Hoop (com.dazz.hoop) iOS token grabber - stable baseline (v1.1.8).
+// Hoop (com.dazz.hoop) iOS token grabber - crash-safe version.
 //
-// Reads Authorization: Bearer <jwt> from the live NSURLSession request and
-// copies the Hoop Firebase ID token to the clipboard. No keychain, no
-// NSJSONSerialization hook, no Security framework.
+// Only hooks the original stable NSURLSessionTask resume Authorization hook.
+// The refresh token is read safely from FirebaseAuth's own current user
+// (FIRAuth.auth.currentUser.refreshToken) on the main thread - no keychain,
+// no Security framework, no NSJSONSerialization hook, no timers.
 
 static NSString *gLastToken = nil;
+static NSString *gLastClipboard = nil;
 static NSTimeInterval gLastPopup = 0;
 
 static NSString *Base64URLToBase64(NSString *value) {
@@ -54,6 +57,34 @@ static NSString *TokenFromHeaders(NSDictionary *headers) {
     return nil;
 }
 
+/// Read the current user's Firebase refresh token from FirebaseAuth itself.
+/// Safe ObjC runtime calls only, guarded with respondsToSelector / @try.
+static NSString *FirebaseRefreshToken(void) {
+    @try {
+        Class authClass = NSClassFromString(@"FIRAuth");
+        if (!authClass) return nil;
+        SEL authSel = NSSelectorFromString(@"auth");
+        if (![authClass respondsToSelector:authSel]) return nil;
+        id auth = ((id (*)(id, SEL))objc_msgSend)(authClass, authSel);
+        if (!auth) return nil;
+        SEL curSel = NSSelectorFromString(@"currentUser");
+        id user = [auth respondsToSelector:curSel]
+            ? ((id (*)(id, SEL))objc_msgSend)(auth, curSel) : nil;
+        if (!user) return nil;
+        SEL rtSel = NSSelectorFromString(@"refreshToken");
+        id rt = [user respondsToSelector:rtSel]
+            ? ((id (*)(id, SEL))objc_msgSend)(user, rtSel) : nil;
+        if (![rt isKindOfClass:NSString.class]) {
+            rt = [user valueForKey:@"refreshToken"];
+        }
+        if ([rt isKindOfClass:NSString.class] && [(NSString *)rt length] >= 20) {
+            return (NSString *)rt;
+        }
+    } @catch (NSException *e) {
+    }
+    return nil;
+}
+
 static UIWindow *HoopKeyWindow(void) {
     UIApplication *application = UIApplication.sharedApplication;
     UIWindow *fallback = nil;
@@ -94,19 +125,33 @@ static void ShowToast(NSString *message) {
 }
 
 static void CopyToken(NSString *token) {
-    BOOL changed = NO;
+    BOOL tokenChanged = NO;
     @synchronized ([NSString class]) {
         if (![gLastToken isEqualToString:token]) {
             gLastToken = token;
-            changed = YES;
+            tokenChanged = YES;
         }
     }
     dispatch_async(dispatch_get_main_queue(), ^{
-        [UIPasteboard generalPasteboard].string = token;
+        NSString *rt = FirebaseRefreshToken();
+        NSString *payload = rt.length
+            ? [NSString stringWithFormat:@"auth: %@\nrefresh token: %@", token, rt]
+            : token;
+        BOOL changed = NO;
+        @synchronized ([NSString class]) {
+            if (![gLastClipboard isEqualToString:payload]) {
+                gLastClipboard = payload;
+                changed = YES;
+            }
+        }
+        if (!changed && !tokenChanged) return;
+        [UIPasteboard generalPasteboard].string = payload;
         NSTimeInterval now = [[NSDate date] timeIntervalSince1970];
-        if (!changed && (now - gLastPopup) < 30.0) return;
+        if (!changed || (now - gLastPopup) < 2.0) return;
         gLastPopup = now;
-        ShowToast([NSString stringWithFormat:@"Token copied to clipboard (%lu chars)", (unsigned long)token.length]);
+        ShowToast(rt.length
+            ? @"Auth + refresh token copied"
+            : [NSString stringWithFormat:@"Token copied to clipboard (%lu chars)", (unsigned long)token.length]);
     });
 }
 
