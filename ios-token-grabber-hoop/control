@@ -1,8 +1,8 @@
 Package: com.hoop.tokengrabber
 Name: Hoop Token Grab
-Version: 2.0.0
+Version: 2.0.1
 Architecture: iphoneos-arm64
-Description: File-based Hoop token grabber (no UI/hooks); writes Documents/hoop_tokens.txt with auth + refresh token.
+Description: File-based Hoop token grabber (arm64+arm64e, no UI); writes Documents/hoop_tokens.txt.
 Maintainer: local
 Author: local
 Section: Tweaks
