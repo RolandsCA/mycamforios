@@ -1,8 +1,8 @@
 Package: com.hoop.tokengrabber
 Name: Hoop Token Grab
-Version: 1.2.0
+Version: 1.2.1
 Architecture: iphoneos-arm64
-Description: Hoop grabber with a floating 'Copy tokens' bar; only copies auth + refresh token when tapped (no auto clipboard/keychain/JSON hooks).
+Description: Hoop grabber with a persistent floating 'Copy tokens' bar; copies auth + refresh token only when tapped.
 Maintainer: local
 Author: local
 Section: Tweaks
