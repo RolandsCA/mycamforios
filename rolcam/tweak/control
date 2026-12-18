@@ -1,6 +1,6 @@
 Package: com.rolcam.spoof
 Name: RolCAM Spoof
-Version: 1.0.1
+Version: 1.0.2
 Architecture: iphoneos-arm64
 Description: Camera spoof tweak for RolCAM - spoofs UIImagePickerController camera and AVCapturePhotoOutput (VisionCamera) with the chosen gallery picture.
 Maintainer: local
