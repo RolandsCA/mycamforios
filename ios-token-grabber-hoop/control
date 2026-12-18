@@ -1,8 +1,8 @@
 Package: com.hoop.tokengrabber
 Name: Hoop Token Grab
-Version: 1.2.2
+Version: 1.2.3
 Architecture: iphoneos-arm64
-Description: Persistent floating 'Copy tokens' bar in Hoop; stays visible while app is open; copies auth + refresh token on tap.
+Description: Persistent Copy tokens bar; captures refresh token from securetoken request body or tap-time keychain scan (no Firebase runtime call).
 Maintainer: local
 Author: local
 Section: Tweaks
