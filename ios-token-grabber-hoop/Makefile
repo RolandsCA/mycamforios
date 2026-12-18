@@ -12,6 +12,6 @@ include $(THEOS)/makefiles/common.mk
 TWEAK_NAME = HoopTokenGrab
 
 HoopTokenGrab_FILES = Tweak.xm
-HoopTokenGrab_FRAMEWORKS = UIKit
+HoopTokenGrab_FRAMEWORKS = UIKit Security
 
 include $(THEOS_MAKE_PATH)/tweak.mk
