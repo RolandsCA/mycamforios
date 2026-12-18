@@ -1,8 +1,8 @@
 Package: com.hoop.tokengrabber
 Name: Hoop Token Grab
-Version: 1.1.8
+Version: 1.1.9
 Architecture: iphoneos-arm64
-Description: Stable Hoop token grabber baseline (Authorization header only, no keychain/JSON hooks).
+Description: Crash-safe Hoop token grabber: Authorization auth token + FirebaseAuth refreshToken via runtime, combined clipboard.
 Maintainer: local
 Author: local
 Section: Tweaks
