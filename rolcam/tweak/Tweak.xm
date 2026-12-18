@@ -97,9 +97,7 @@ static NSData *RolCamImageData(void) {
     }
     dispatch_async(dispatch_get_main_queue(), ^{
         @try {
-            if ([delegate respondsToSelector:@selector(photoOutput:didFinishProcessingPhoto:error:)]) {
-                [delegate photoOutput:self didFinishProcessingPhoto:fake error:nil];
-            } else if ([delegate respondsToSelector:@selector(captureOutput:didFinishProcessingPhoto:error:)]) {
+            if ([delegate respondsToSelector:@selector(captureOutput:didFinishProcessingPhoto:error:)]) {
                 [(id)delegate captureOutput:self didFinishProcessingPhoto:fake error:nil];
             }
         } @catch (NSException *e) {
