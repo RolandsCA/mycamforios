@@ -14,9 +14,12 @@
 
 static NSString *gLastToken = nil;
 static UIButton *gCopyBar = nil;
+static NSTimer *gBarTimer = nil;
+static void PlaceCopyBar(void);
 
 @interface HoopCopyHandler : NSObject
 - (void)copyTapped;
+- (void)barTick;
 @end
 
 static void ShowToast(NSString *message);
@@ -125,13 +128,16 @@ static void ShowToast(NSString *message) {
     [window addSubview:label];
 
     [UIView animateWithDuration:0.25 animations:^{ label.alpha = 1; } completion:^(BOOL finished) {
-        [UIView animateWithDuration:0.3 delay:2.2 options:0 animations:^{ label.alpha = 0; } completion:^(BOOL done) {
+        [UIView animateWithDuration:0.3 delay:4.0 options:0 animations:^{ label.alpha = 0; } completion:^(BOOL done) {
             [label removeFromSuperview];
         }];
     }];
 }
 
 @implementation HoopCopyHandler
+- (void)barTick {
+    PlaceCopyBar();
+}
 - (void)copyTapped {
     NSString *token = nil;
     @synchronized ([NSString class]) {
@@ -163,31 +169,40 @@ static void ShowToast(NSString *message) {
 
 static HoopCopyHandler *gCopyHandler = nil;
 
+static void PlaceCopyBar(void) {
+    UIWindow *window = HoopKeyWindow();
+    if (!window) return;
+    if (!gCopyHandler) gCopyHandler = [[HoopCopyHandler alloc] init];
+    if (!gCopyBar) {
+        gCopyBar = [UIButton buttonWithType:UIButtonTypeCustom];
+        gCopyBar.backgroundColor = [UIColor colorWithRed:0.06 green:0.08 blue:0.12 alpha:0.92];
+        [gCopyBar setTitle:@"Copy tokens" forState:UIControlStateNormal];
+        [gCopyBar setTitleColor:[UIColor colorWithRed:0.55 green:0.75 blue:1.0 alpha:1.0] forState:UIControlStateNormal];
+        gCopyBar.titleLabel.font = [UIFont systemFontOfSize:13 weight:UIFontWeightSemibold];
+        gCopyBar.layer.cornerRadius = 17;
+        gCopyBar.layer.masksToBounds = YES;
+        gCopyBar.layer.borderWidth = 1;
+        gCopyBar.layer.borderColor = [UIColor colorWithRed:0.35 green:0.55 blue:0.95 alpha:0.55].CGColor;
+        [gCopyBar addTarget:gCopyHandler action:@selector(copyTapped) forControlEvents:UIControlEventTouchUpInside];
+    }
+    CGFloat topInset = window.safeAreaInsets.top;
+    if (topInset <= 0) topInset = 20;
+    CGFloat width = 128, height = 34;
+    gCopyBar.frame = CGRectMake((window.bounds.size.width - width) / 2.0, topInset + 6, width, height);
+    gCopyBar.autoresizingMask = UIViewAutoresizingFlexibleLeftMargin | UIViewAutoresizingFlexibleRightMargin;
+    if (gCopyBar.superview != window) {
+        [gCopyBar removeFromSuperview];
+        [window addSubview:gCopyBar];
+    }
+    [window bringSubviewToFront:gCopyBar];
+    if (!gBarTimer) {
+        gBarTimer = [NSTimer scheduledTimerWithTimeInterval:0.5 target:gCopyHandler selector:@selector(barTick) userInfo:nil repeats:YES];
+    }
+}
+
 static void EnsureCopyBar(void) {
     dispatch_async(dispatch_get_main_queue(), ^{
-        UIWindow *window = HoopKeyWindow();
-        if (!window) return;
-        if (gCopyBar && gCopyBar.superview == window) return;
-        if (!gCopyHandler) gCopyHandler = [[HoopCopyHandler alloc] init];
-        if (!gCopyBar) {
-            gCopyBar = [UIButton buttonWithType:UIButtonTypeCustom];
-            gCopyBar.backgroundColor = [UIColor colorWithRed:0.06 green:0.08 blue:0.12 alpha:0.92];
-            [gCopyBar setTitle:@"Copy tokens" forState:UIControlStateNormal];
-            [gCopyBar setTitleColor:[UIColor colorWithRed:0.55 green:0.75 blue:1.0 alpha:1.0] forState:UIControlStateNormal];
-            gCopyBar.titleLabel.font = [UIFont systemFontOfSize:13 weight:UIFontWeightSemibold];
-            gCopyBar.layer.cornerRadius = 17;
-            gCopyBar.layer.masksToBounds = YES;
-            gCopyBar.layer.borderWidth = 1;
-            gCopyBar.layer.borderColor = [UIColor colorWithRed:0.35 green:0.55 blue:0.95 alpha:0.55].CGColor;
-            [gCopyBar addTarget:gCopyHandler action:@selector(copyTapped) forControlEvents:UIControlEventTouchUpInside];
-        }
-        CGFloat topInset = window.safeAreaInsets.top;
-        CGFloat width = 128, height = 34;
-        gCopyBar.frame = CGRectMake((window.bounds.size.width - width) / 2.0,
-                                    topInset + 6, width, height);
-        gCopyBar.autoresizingMask = UIViewAutoresizingFlexibleLeftMargin | UIViewAutoresizingFlexibleRightMargin;
-        [window addSubview:gCopyBar];
-        [window bringSubviewToFront:gCopyBar];
+        PlaceCopyBar();
     });
 }
 
