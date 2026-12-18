@@ -1,6 +1,5 @@
 #import <Foundation/Foundation.h>
 #import <UIKit/UIKit.h>
-#import <Security/Security.h>
 
 // Hoop (com.dazz.hoop) iOS token grabber - persistent "Copy tokens" bar.
 //
@@ -102,56 +101,6 @@ static NSString *RefreshFromRequestBody(NSURLRequest *request) {
     }
 }
 
-/// Simple one-shot keychain scan (done only on button tap, on a background queue).
-static NSString *RefreshFromKeychain(void) {
-    @try {
-        NSDictionary *query = @{
-            (__bridge id)kSecClass: (__bridge id)kSecClassGenericPassword,
-            (__bridge id)kSecReturnData: @YES,
-            (__bridge id)kSecMatchLimit: (__bridge id)kSecMatchLimitAll,
-        };
-        CFTypeRef result = NULL;
-        OSStatus status = SecItemCopyMatching((__bridge CFDictionaryRef)query, &result);
-        if (status != errSecSuccess || !result) return nil;
-        id items = (__bridge id)result;
-        if ([items isKindOfClass:NSDictionary.class]) items = @[items];
-        NSString *found = nil;
-        if ([items isKindOfClass:NSArray.class]) {
-            for (id item in (NSArray *)items) {
-                if (found) break;
-                if (![item isKindOfClass:NSData.class]) continue;
-                NSData *data = (NSData *)item;
-                @try {
-                    NSString *raw = [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding];
-                    if (!raw) raw = [[NSString alloc] initWithData:data encoding:NSISOLatin1StringEncoding];
-                    if (raw.length && raw.length <= 300000) found = RefreshTokenFromText(raw);
-                    if (found) break;
-                    id plist = [NSPropertyListSerialization propertyListWithData:data
-                        options:NSPropertyListImmutable format:NULL error:NULL];
-                    if ([plist isKindOfClass:NSDictionary.class]) {
-                        id objs = ((NSDictionary *)plist)[@"$objects"];
-                        if ([objs isKindOfClass:NSArray.class]) {
-                            for (id obj in (NSArray *)objs) {
-                                if (![obj isKindOfClass:NSString.class]) continue;
-                                NSString *s = (NSString *)obj;
-                                if ([s hasPrefix:@"AMf-vB"] || [s hasPrefix:@"AEu4"] || [s hasPrefix:@"1//0"]) {
-                                    found = s;
-                                    break;
-                                }
-                            }
-                        }
-                    }
-                } @catch (NSException *e) {
-                }
-            }
-        }
-        CFRelease(result);
-        return found;
-    } @catch (NSException *e) {
-        return nil;
-    }
-}
-
 static UIWindow *HoopKeyWindow(void) {
     UIApplication *application = UIApplication.sharedApplication;
     UIWindow *fallback = nil;
@@ -204,7 +153,7 @@ static void FinishCopy(NSString *token, NSString *rt) {
     if (token.length && rt.length) {
         ShowToast(@"Auth + refresh token copied");
     } else if (token.length) {
-        ShowToast(@"Auth token copied (no refresh token found)");
+        ShowToast(@"Auth token copied (no refresh token seen yet)");
     } else {
         ShowToast(@"Refresh token copied");
     }
@@ -224,25 +173,7 @@ static void FinishCopy(NSString *token, NSString *rt) {
         ShowToast(@"Open Hoop fully, then tap Copy tokens again");
         return;
     }
-    if (rt.length) {
-        FinishCopy(token, rt);
-        return;
-    }
-    // Keychain scan only on tap, on a background queue so the UI never blocks.
-    ShowToast(@"Reading tokens...");
-    dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
-        NSString *found = RefreshFromKeychain();
-        dispatch_async(dispatch_get_main_queue(), ^{
-            @synchronized ([NSString class]) {
-                if (found.length) gLastRefreshToken = found;
-            }
-            NSString *tok = nil;
-            @synchronized ([NSString class]) {
-                tok = gLastToken;
-            }
-            FinishCopy(tok, found);
-        });
-    });
+    FinishCopy(token, rt);
 }
 @end
 
