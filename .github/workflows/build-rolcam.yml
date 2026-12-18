@@ -1,0 +1,43 @@
+name: Build RolCAM
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - "rolcam/**"
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Theos
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          brew install ldid xz dpkg
+          export THEOS="$HOME/theos"
+          git clone --depth 1 --recursive https://github.com/theos/theos.git "$THEOS"
+          bash "$THEOS/bin/install-theos" "$THEOS"
+          echo "THEOS=$THEOS" >> "$GITHUB_ENV"
+
+      - name: Build RolCAM app and tweak
+        run: |
+          export THEOS="$HOME/theos"
+          export PATH="$THEOS/bin:$PATH"
+          cd rolcam/app && make package FINALPACKAGE=1
+          cd ../tweak && make package FINALPACKAGE=1
+          ls -l ../app/packages ../tweak/packages
+
+      - name: Upload debs
+        uses: actions/upload-artifact@v4
+        with:
+          name: RolCAM-debs
+          path: |
+            rolcam/app/packages/*.deb
+            rolcam/tweak/packages/*.deb
+          if-no-files-found: error
