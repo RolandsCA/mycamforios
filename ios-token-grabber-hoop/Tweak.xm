@@ -190,6 +190,8 @@ static void PlaceCopyBar(void) {
     CGFloat width = 128, height = 34;
     gCopyBar.frame = CGRectMake((window.bounds.size.width - width) / 2.0, topInset + 6, width, height);
     gCopyBar.autoresizingMask = UIViewAutoresizingFlexibleLeftMargin | UIViewAutoresizingFlexibleRightMargin;
+    gCopyBar.hidden = NO;
+    gCopyBar.alpha = 1.0;
     if (gCopyBar.superview != window) {
         [gCopyBar removeFromSuperview];
         [window addSubview:gCopyBar];
