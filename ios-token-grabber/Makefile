@@ -1,5 +1,5 @@
 TARGET := iphone:clang:latest:16.0
-ARCHS = arm64
+ARCHS = arm64 arm64e
 INSTALL_TARGET_PROCESSES = com.guppir.swiprForFriends
 
 # Dopamine is a rootless jailbreak: the tweak has to be installed into
